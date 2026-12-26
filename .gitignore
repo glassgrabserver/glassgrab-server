@@ -1,0 +1,7 @@
+cookies.txt
+*.env
+.env
+*.keystore
+*.jks
+__pycache__/
+*.pyc
