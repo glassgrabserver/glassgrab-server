@@ -125,10 +125,14 @@ def tikwm_download(job_id, url, quality, job):
         for i, img in enumerate(images, 1):
             targets.append((img, "img%02d.jpg" % i))
     else:
-        pick = tikwm_abs(d.get("hdplay") or d.get("play") or d.get("wmplay"))
-        if not pick:
+        picks = []
+        for k in ("hdplay", "play", "wmplay"):
+            u = tikwm_abs(d.get(k))
+            if u and u not in picks:
+                picks.append(u)
+        if not picks:
             raise RuntimeError("no video")
-        targets.append((pick, "mp4"))
+        targets.append((picks, "mp4"))
     author = (d.get("author") or {}).get("unique_id") or "tiktok"
     author = re.sub(r"[^A-Za-z0-9._-]+", "_", author)[:30] or "tiktok"
     vid = str(d.get("id") or job_id)[:24]
@@ -136,18 +140,31 @@ def tikwm_download(job_id, url, quality, job):
     for n, (src, ext) in enumerate(targets, 1):
         name = "%s_%s" % (author, vid) + (("_%d" % n) if len(targets) > 1 else "") + "." + ext
         dest = out / name
-        with requests.get(src, stream=True, timeout=90, headers={"User-Agent": UA}) as r:
-            r.raise_for_status()
-            size = int(r.headers.get("Content-Length") or 0)
-            got = 0
-            with open(dest, "wb") as f:
-                for chunk in r.iter_content(262144):
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    got += len(chunk)
-                    if size:
-                        job["progress"] = min(99, int(got * 100 / size))
+        sources = src if isinstance(src, list) else [src]
+        last = None
+        for one in sources:
+            try:
+                with requests.get(one, stream=True, timeout=90, allow_redirects=True,
+                                  headers={"User-Agent": UA, "Referer": "https://www.tikwm.com/"}) as r:
+                    r.raise_for_status()
+                    size = int(r.headers.get("Content-Length") or 0)
+                    got = 0
+                    with open(dest, "wb") as f:
+                        for chunk in r.iter_content(262144):
+                            if not chunk:
+                                continue
+                            f.write(chunk)
+                            got += len(chunk)
+                            if size:
+                                job["progress"] = min(99, int(got * 100 / size))
+                if dest.exists() and dest.stat().st_size > 10000:
+                    last = None
+                    break
+                last = RuntimeError("too small: %s bytes from %s" % (dest.stat().st_size if dest.exists() else 0, one))
+            except Exception as e:
+                last = RuntimeError("%s: %s" % (one, e))
+        if last is not None:
+            raise last
         made.append(dest)
     if not made:
         raise RuntimeError("no video")
@@ -269,7 +286,7 @@ def run_job(job_id, url, quality, platform):
             tikwm_download(job_id, url, quality, job)
         except Exception as e:
             app.logger.warning("tikwm download failed: %s", e)
-            job.update(state="error", error=friendly(e))
+            job.update(state="error", error=friendly(e), detail=str(e)[:300])
         job["t"] = time.time()
         return
     ytdlp_download(job_id, url, quality, job)
