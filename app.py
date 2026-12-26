@@ -15,6 +15,7 @@ HOSTS = ("tiktok.com", "instagram.com")
 TTL = 6 * 60 * 60
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+APP_NAME = (os.environ.get("APP_NAME") or "GlassGrab").strip()[:40] or "GlassGrab"
 TIKWM_HOSTS = ("https://www.tikwm.com/api/", "https://tikwm.com/api/")
 _resolved = {}
 
@@ -357,13 +358,27 @@ def health():
     return jsonify(ok=True, ffmpeg=bool(shutil.which("ffmpeg")), version="1.0")
 
 
+def branded(text):
+    """يستبدل اسم التطبيق في الصفحة حسب APP_NAME لكل سيرفر."""
+    if APP_NAME == "GlassGrab":
+        return text
+    return text.replace("GlassGrab", APP_NAME)
+
+
 @app.get("/")
 def index():
-    return send_from_directory(BASE / "static", "index.html")
+    html = (BASE / "static" / "index.html").read_text(encoding="utf-8")
+    return Response(branded(html), mimetype="text/html")
 
 
 @app.get("/<path:name>")
 def static_files(name):
+    if name in ("index.html", "manifest.webmanifest"):
+        path = BASE / "static" / name
+        if not path.exists():
+            abort(404)
+        mime = "text/html" if name.endswith(".html") else "application/manifest+json"
+        return Response(branded(path.read_text(encoding="utf-8")), mimetype=mime)
     return send_from_directory(BASE / "static", name)
 
 
