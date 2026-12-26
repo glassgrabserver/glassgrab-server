@@ -15,7 +15,8 @@ HOSTS = ("tiktok.com", "instagram.com")
 TTL = 6 * 60 * 60
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
-TIKWM = "https://www.tikwm.com/api/"
+TIKWM_HOSTS = ("https://www.tikwm.com/api/", "https://tikwm.com/api/")
+_resolved = {}
 
 app = Flask(__name__, static_folder=None)
 jobs, thumbs, lock = {}, {}, threading.Lock()
@@ -92,16 +93,40 @@ def body_url():
     return data, clean_url(data.get("url"))
 
 
-def tikwm(url):
-    r = requests.post(TIKWM, data={"url": url, "hd": 1}, timeout=30,
-                      headers={"User-Agent": UA, "Referer": "https://www.tikwm.com/"})
-    r.raise_for_status()
-    j = r.json()
-    if j.get("code") != 0:
-        raise RuntimeError(j.get("msg") or "tikwm error")
-    d = j.get("data") or {}
-    if not d:
-        raise RuntimeError("tikwm empty")
+def tikwm(url, tries=2):
+    last = None
+    for _ in range(tries):
+        for host in TIKWM_HOSTS:
+            try:
+                r = requests.post(host, data={"url": url, "hd": 1}, timeout=30,
+                                  headers={"User-Agent": UA, "Referer": "https://www.tikwm.com/"})
+                if r.status_code in (403, 429):
+                    last = RuntimeError("tikwm %s HTTP %s" % (host, r.status_code))
+                    continue
+                r.raise_for_status()
+                j = r.json()
+                if j.get("code") != 0:
+                    last = RuntimeError(j.get("msg") or "tikwm error")
+                    continue
+                d = j.get("data") or {}
+                if not d:
+                    last = RuntimeError("tikwm empty")
+                    continue
+                return d
+            except Exception as e:
+                last = e
+        time.sleep(1.5)
+    raise last or RuntimeError("tikwm failed")
+
+
+def tikwm_cached(url):
+    hit = _resolved.get(url)
+    if hit and time.time() - hit[1] < 900:
+        return hit[0]
+    d = tikwm(url)
+    if len(_resolved) > 200:
+        _resolved.clear()
+    _resolved[url] = (d, time.time())
     return d
 
 
@@ -112,7 +137,7 @@ def tikwm_abs(path):
 
 
 def tikwm_download(job_id, url, quality, job):
-    d = tikwm(url)
+    d = tikwm_cached(url)
     out = WORK / job_id
     out.mkdir(exist_ok=True)
     images = d.get("images") or []
@@ -181,7 +206,7 @@ def info():
     platform = "instagram" if "instagram.com" in urlparse(url).hostname else "tiktok"
     if platform == "tiktok":
         try:
-            d = tikwm(url)
+            d = tikwm_cached(url)
             images = d.get("images") or []
             return jsonify(
                 url=url, platform="tiktok",
@@ -286,7 +311,10 @@ def run_job(job_id, url, quality, platform):
             tikwm_download(job_id, url, quality, job)
         except Exception as e:
             app.logger.warning("tikwm download failed: %s", e)
-            job.update(state="error", error=friendly(e), detail=str(e)[:300])
+            # لو tikwm رفض الطلب، جرّب yt-dlp كخطة بديلة
+            ytdlp_download(job_id, url, quality, job)
+            if job.get("state") == "error":
+                job["detail"] = str(e)[:300]
         job["t"] = time.time()
         return
     ytdlp_download(job_id, url, quality, job)
