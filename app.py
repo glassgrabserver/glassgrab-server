@@ -365,21 +365,35 @@ def branded(text):
     return text.replace("GlassGrab", APP_NAME)
 
 
+NO_STORE = "no-store, no-cache, must-revalidate, max-age=0"
+
+
 @app.get("/")
 def index():
     html = (BASE / "static" / "index.html").read_text(encoding="utf-8")
-    return Response(branded(html), mimetype="text/html")
+    resp = Response(branded(html), mimetype="text/html")
+    resp.headers["Cache-Control"] = NO_STORE
+    resp.headers["Pragma"] = "no-cache"
+    return resp
 
 
 @app.get("/<path:name>")
 def static_files(name):
-    if name in ("index.html", "manifest.webmanifest"):
-        path = BASE / "static" / name
+    path = BASE / "static" / name
+    if name in ("index.html", "manifest.webmanifest", "sw.js"):
         if not path.exists():
             abort(404)
-        mime = "text/html" if name.endswith(".html") else "application/manifest+json"
-        return Response(branded(path.read_text(encoding="utf-8")), mimetype=mime)
-    return send_from_directory(BASE / "static", name)
+        mime = {"index.html": "text/html", "sw.js": "application/javascript",
+                "manifest.webmanifest": "application/manifest+json"}[name]
+        body = branded(path.read_text(encoding="utf-8")) if name != "sw.js" else path.read_text(encoding="utf-8")
+        resp = Response(body, mimetype=mime)
+        # الصفحة وملف الـservice worker لازم يتقرأوا من السيرفر كل مرة
+        resp.headers["Cache-Control"] = NO_STORE
+        resp.headers["Pragma"] = "no-cache"
+        return resp
+    resp = send_from_directory(BASE / "static", name)
+    resp.headers["Cache-Control"] = "public, max-age=60, must-revalidate"
+    return resp
 
 
 if __name__ == "__main__":
